@@ -1,0 +1,10 @@
+# Keep Windows batch scripts CRLF so Chinese text and chcp 65001 work correctly.
+*.bat text eol=crlf
+*.py text eol=lf
+*.md text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.txt text eol=lf
