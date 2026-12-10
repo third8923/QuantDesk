@@ -180,8 +180,13 @@ def _incremental_command(params: dict[str, Any]) -> list[str]:
         "-m", "a_share.data.update_incremental",
         "--source", str(params.get("source", "snapshot")),
         "--workers", str(params.get("workers", 3)),
-        "--end", str(params.get("end") or datetime.now().strftime("%Y-%m-%d")),
     ]
+    # Do not inject "today" by default.  Before the close the newest bar is
+    # yesterday, and the updater resolves that from the live quote snapshot.
+    # Passing today used to force a stale local calendar to win (12-04 while
+    # the market had already traded through 12-09).
+    if params.get("end"):
+        cmd += ["--end", str(params["end"])]
     for key, flag in (("universe", "--universe"), ("symbols", "--symbols"), ("limit", "--limit")):
         cmd += _flag(params.get(key), flag)
     for key in ("live_symbols", "no_apply"):
@@ -212,8 +217,21 @@ def _refresh_signals_command(params: dict[str, Any]) -> list[str]:
     return cmd
 
 
+def _generate_signals_command(params: dict[str, Any]) -> list[str]:
+    """Fast path: rebuild watchlists from existing runs, no retraining."""
+    cmd = ["-m", "a_share.model_signals", "generate", "--all"]
+    cmd += ["--topk", str(params.get("topk", 30))]
+    return cmd
+
+
 def _tune_command(params: dict[str, Any]) -> list[str]:
     return ["-m", "a_share.tune", "--variants", str(params.get("variants", "")), "--run"]
+
+
+def _live_scan_command(params: dict[str, Any]) -> list[str]:
+    cmd = ["-m", "live_trading", "scan"]
+    cmd += _flag(params.get("config"), "--config")
+    return cmd
 
 
 #: ``kind -> builder``; ``extract_pack`` is handled in-process and has no command.
@@ -227,7 +245,9 @@ _COMMAND_BUILDERS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
     "incremental_update": _incremental_command,
     "full_calibrate": _full_calibrate_command,
     "refresh_signals": _refresh_signals_command,
+    "generate_signals": _generate_signals_command,
     "tune": _tune_command,
+    "live_scan": _live_scan_command,
 }
 
 
