@@ -22,10 +22,12 @@ from flask import Flask, jsonify, render_template, request, send_file
 from a_share._core import yamlio
 
 from workbench import paths
+from workbench.api import cover as cv
 from workbench.api import data as d
 from workbench.api import exports as ex
+from workbench.api import live as lv
 from workbench.api import models as m
-from workbench.api import packs, runner
+from workbench.api import packs, retrain_planner_api, runner, scheduler
 
 #: Status codes for the exception types the services raise.
 _ERROR_STATUS: dict[type[Exception], int] = {
@@ -110,7 +112,7 @@ def create_app() -> Flask:
 
     @app.route("/api/signals/consensus")
     def api_signal_consensus():
-        return jsonify(d.consensus())
+        return jsonify(d.consensus(request.args.get("date")))
 
     @app.route("/api/signals/day")
     def api_signal_day():
@@ -133,6 +135,13 @@ def create_app() -> Flask:
                 request.args.get("codes", ""),
                 request.args.get("format", "html"),
             )
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/signals/article/cover.png")
+    def api_signal_article_cover():
+        try:
+            return cv.cover_response(request.args.get("date"))
         except Exception as exc:  # noqa: BLE001
             return _fail(exc)
 
@@ -192,6 +201,76 @@ def create_app() -> Flask:
             return jsonify({"error": "task not found"}), 404
         return jsonify(task)
 
+    # ---- live trading ---------------------------------------------------
+    @app.route("/api/live/config")
+    def api_live_config():
+        try:
+            return jsonify(lv.config())
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/live/config", methods=["POST"])
+    def api_live_config_save():
+        try:
+            return jsonify(lv.save_config(request.get_json(silent=True) or {}))
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/live/brokers")
+    def api_live_brokers():
+        try:
+            return jsonify(lv.brokers())
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/live/candidates")
+    def api_live_candidates():
+        try:
+            return jsonify(lv.candidates())
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/live/status")
+    def api_live_status():
+        try:
+            return jsonify(lv.status())
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/live/demo", methods=["POST"])
+    def api_live_demo():
+        try:
+            return jsonify(lv.demo())
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/live/loop/start", methods=["POST"])
+    def api_live_loop_start():
+        return jsonify(lv.loop_start())
+
+    @app.route("/api/live/loop/stop", methods=["POST"])
+    def api_live_loop_stop():
+        return jsonify(lv.loop_stop())
+
+    @app.route("/api/live/ledger/reset", methods=["POST"])
+    def api_live_ledger_reset():
+        try:
+            return jsonify(lv.reset_ledger())
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/live/exports")
+    def api_live_exports():
+        return jsonify({"files": lv.status().get("files", [])})
+
+    @app.route("/api/live/download/<path:name>")
+    def api_live_download(name):
+        try:
+            path = lv.export_path(name)
+            return send_file(path, as_attachment=True, download_name=path.name)
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
     # ---- data packs -----------------------------------------------------
     @app.route("/api/packs")
     def api_packs():
@@ -234,6 +313,54 @@ def create_app() -> Flask:
             return jsonify({"error": "pack not found"}), 404
         return send_file(path, as_attachment=True, download_name=safe)
 
+    # ---- per-model retrain strategies + idle scheduler ------------------
+    @app.route("/api/retrain/plan")
+    def api_retrain_plan():
+        return jsonify(retrain_planner_api.plan())
+
+    @app.route("/api/retrain/strategies", methods=["GET", "POST"])
+    def api_retrain_strategies():
+        if request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            try:
+                cfg = retrain_planner_api.save_strategies(body)
+                return jsonify({"status": "saved", "config": cfg})
+            except Exception as exc:  # noqa: BLE001
+                return _fail(exc)
+        return jsonify(retrain_planner_api.strategies())
+
+    @app.route("/api/retrain/queue", methods=["GET", "POST"])
+    def api_retrain_queue():
+        if request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            try:
+                return jsonify(retrain_planner_api.enqueue(body))
+            except Exception as exc:  # noqa: BLE001
+                return _fail(exc)
+        return jsonify(scheduler.list_queue())
+
+    @app.route("/api/retrain/queue/cancel", methods=["POST"])
+    def api_retrain_queue_cancel():
+        body = request.get_json(silent=True) or {}
+        try:
+            return jsonify(scheduler.cancel(str(body.get("id", ""))))
+        except Exception as exc:  # noqa: BLE001
+            return _fail(exc)
+
+    @app.route("/api/retrain/queue/clear", methods=["POST"])
+    def api_retrain_queue_clear():
+        return jsonify(scheduler.clear_done())
+
+    @app.route("/api/retrain/scheduler", methods=["GET", "POST"])
+    def api_retrain_scheduler():
+        if request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            if "enabled" in body:
+                return jsonify(scheduler.set_enabled(bool(body["enabled"])))
+            if body.get("tick"):
+                return jsonify(scheduler.tick())
+        return jsonify(scheduler.list_queue()["state"])
+
     # ---- retrain policy -------------------------------------------------
     @app.route("/api/policy", methods=["GET", "POST"])
     def api_policy():
@@ -271,6 +398,7 @@ def main() -> None:
     args = parser.parse_args()
     if not args.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(f"http://{args.host}:{args.port}")).start()
+    scheduler.start()
     print(f"qlib A-share Workbench -> http://{args.host}:{args.port}")
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
 
